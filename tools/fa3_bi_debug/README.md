@@ -16,7 +16,7 @@ Use an H100 pod with at least 80 GB of disk. In a persistent volume:
 ```bash
 git clone <your-vllm-fork-url> vllm
 cd vllm
-git checkout codex/fa3-bi-debug
+git checkout debug/issue-47069-fa3-batch-invariance
 
 curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
