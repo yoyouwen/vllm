@@ -94,3 +94,40 @@ Run each cell three times. A useful result has 60 replays per cell.
 
 Keep the server logs and both cell logs. Record the image name, driver, CUDA,
 PyTorch, vLLM commit, and FlashAttention version with the result.
+
+## Cell C: force the two-MMA-WG FA3 path
+
+If Cell B still diverges, stop the server and build the pinned FA3 ablation:
+
+```bash
+cd /workspace/vllm
+tools/fa3_bi_debug/install_kernel_ablation.sh \
+  | tee /workspace/fa3-kernel-build.log
+```
+
+Then start the server with AOT enabled and the two-MMA-WG override:
+
+```bash
+FLASHATTN_DEBUG_FORCE_TWO_MMA_WG=1 \
+VLLM_BATCH_INVARIANT=1 \
+VLLM_FA3_BI_DISABLE_AOT=0 \
+HF_HUB_OFFLINE=1 \
+.venv/bin/python -m vllm.entrypoints.openai.api_server \
+  --model /workspace/models/Qwen2.5-0.5B-Instruct \
+  --served-model-name Qwen/Qwen2.5-0.5B-Instruct \
+  --port 8000 \
+  --enable-prefix-caching \
+  --attention-backend FLASH_ATTN \
+  --attention-config '{"flash_attn_version": 3}'
+```
+
+Run the same replay from another terminal:
+
+```bash
+.venv/bin/python /workspace/repro_minimal.py --runs 20 \
+  | tee /workspace/fa3-bi-cell-c-run1.log
+```
+
+- B diverges and C is clean: the batch-wide one/two-MMA-WG selection is the
+  leading root cause.
+- B and C both diverge: instrument the persistent tile scheduler next.
