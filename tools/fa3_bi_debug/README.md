@@ -1,6 +1,7 @@
 # FA3 batch-invariance ablation
 
-This branch starts at vLLM `v0.19.0` and adds one experimental variable:
+This branch starts at vLLM `v0.19.0` and adds experimental controls for
+isolating Hopper FA3 batch-invariance failures.
 
 ```bash
 VLLM_FA3_BI_DISABLE_AOT=1
@@ -131,3 +132,45 @@ Run the same replay from another terminal:
 - B diverges and C is clean: the batch-wide one/two-MMA-WG selection is the
   leading root cause.
 - B and C both diverge: instrument the persistent tile scheduler next.
+
+## Confirmed root cause
+
+The H100 experiments isolated two FA3 kernel-specialization decisions that
+both depend on the batch-wide `max_seqlen_q`:
+
+1. `use_one_mma_wg` selects one or two MMA warp groups.
+2. The single-token decode fast path changes causal attention to non-causal.
+
+The second decision also changes the BF16 hdim64 paged-KV tile from the
+causal configuration to the non-causal configuration. Although causal and
+non-causal attention are mathematically equivalent for a one-token query,
+the different reduction tiling changes BF16 output bits. A concurrent prefill
+raises `max_seqlen_q`, switches both specializations for existing decode
+requests, and can change their final argmax.
+
+The direct probe demonstrated that the same target Q/K/V and block table were
+stable within each shape but differed when only `max_seqlen_q` changed:
+
+```text
+alone_exact:    hash=69de3a15f4b2fe60
+alone_wide_max: hash=55bbf6751ec3a03d, changed=194/896, max_diff=0.0009765625
+```
+
+Changing only batch size or `max_seqlen_k` had no effect. Forcing non-causal
+attention restored the first hash, confirming the causal-specialization
+switch. Disabling AOT scheduler metadata or the persistent scheduler did not
+remove the full-model failure.
+
+Run the direct matrix with both specialization decisions fixed:
+
+```bash
+FLASHATTN_DEBUG_FORCE_TWO_MMA_WG=1 \
+FLASHATTN_DEBUG_KEEP_CAUSAL_DECODE=1 \
+VLLM_BATCH_INVARIANT=1 \
+.venv/bin/python tools/fa3_bi_debug/probe_paged_batch_invariance.py \
+  --iterations 20
+```
+
+All normal causal cases should have one identical hash and zero changed
+elements. In the full concurrent replay, the combined fix produced three
+clean 50-run trials with the upstream persistent scheduler restored.
