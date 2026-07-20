@@ -56,21 +56,45 @@ def main() -> None:
     block_tables_batched = torch.stack((target_blocks, neighbor_blocks))
     block_tables_alone = target_blocks.unsqueeze(0).contiguous()
     case_specs = [
-        ("alone_exact", 0, target_kv_len, target_q_len, target_kv_len),
-        ("alone_wide_max", 0, target_kv_len, neighbor_q_len, neighbor_kv_len),
-        ("batch_short", 1, target_kv_len, target_q_len, target_kv_len),
-        ("batch_long_q", neighbor_q_len, target_kv_len, neighbor_q_len, target_kv_len),
-        ("batch_long_k", 1, neighbor_kv_len, target_q_len, neighbor_kv_len),
+        ("alone_exact", 0, target_kv_len, target_q_len, target_kv_len, True),
+        ("alone_wide_max", 0, target_kv_len, neighbor_q_len, neighbor_kv_len, True),
+        (
+            "alone_wide_max_noncausal",
+            0,
+            target_kv_len,
+            neighbor_q_len,
+            neighbor_kv_len,
+            False,
+        ),
+        ("batch_short", 1, target_kv_len, target_q_len, target_kv_len, True),
+        (
+            "batch_long_q",
+            neighbor_q_len,
+            target_kv_len,
+            neighbor_q_len,
+            target_kv_len,
+            True,
+        ),
+        (
+            "batch_long_q_noncausal",
+            neighbor_q_len,
+            target_kv_len,
+            neighbor_q_len,
+            target_kv_len,
+            False,
+        ),
+        ("batch_long_k", 1, neighbor_kv_len, target_q_len, neighbor_kv_len, True),
         (
             "batch_long_both",
             neighbor_q_len,
             neighbor_kv_len,
             neighbor_q_len,
             neighbor_kv_len,
+            True,
         ),
     ]
     cases: dict[str, tuple[torch.Tensor, ...]] = {}
-    for name, neighbor_tokens, neighbor_kv, max_q, max_k in case_specs:
+    for name, neighbor_tokens, neighbor_kv, max_q, max_k, causal in case_specs:
         if neighbor_tokens == 0:
             query = batched_q[:target_q_len]
             cu_q = torch.tensor([0, target_q_len], device=device, dtype=torch.int32)
@@ -98,10 +122,13 @@ def main() -> None:
             output,
             torch.tensor(max_q),
             torch.tensor(max_k),
+            torch.tensor(causal),
         )
 
     def run_case(name: str) -> torch.Tensor:
-        query, cu_q, kv_lens, block_tables, output, max_q, max_k = cases[name]
+        query, cu_q, kv_lens, block_tables, output, max_q, max_k, causal = cases[
+            name
+        ]
         flash_attn_varlen_func(
             q=query,
             k=key_cache,
@@ -112,7 +139,7 @@ def main() -> None:
             max_seqlen_q=int(max_q),
             max_seqlen_k=int(max_k),
             softmax_scale=head_size**-0.5,
-            causal=True,
+            causal=bool(causal),
             block_table=block_tables,
             fa_version=3,
         )
