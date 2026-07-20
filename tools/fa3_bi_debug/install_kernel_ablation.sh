@@ -41,6 +41,17 @@ NVCC_THREADS=${NVCC_THREADS:-2} \
   --no-deps \
   --editable "${FA_DIR}"
 
+# The editable build also exposes flash-attention's top-level `flash_attn`
+# package. FA3-only builds omit flash_attn_2_cuda, while vLLM still imports
+# flash_attn.ops.triton.rotary. Remove the temporary editable package after
+# locating and copying the debug extension so the original package wins again.
+cleanup_editable() {
+  "${UV_BIN}" pip uninstall \
+    --python "${PYTHON}" \
+    vllm-flash-attn >/dev/null 2>&1 || true
+}
+trap cleanup_editable EXIT
+
 DEBUG_SO=$("${PYTHON}" -c \
   'import vllm_flash_attn._vllm_fa3_C as m; print(m.__file__)')
 VLLM_FA_DIR=$("${PYTHON}" -c \
@@ -51,6 +62,9 @@ if [[ -f "${DEST_SO}" && ! -f "${DEST_SO}.precompiled" ]]; then
   cp "${DEST_SO}" "${DEST_SO}.precompiled"
 fi
 cp "${DEBUG_SO}" "${DEST_SO}"
+
+cleanup_editable
+trap - EXIT
 
 echo "Installed debug FA3 extension: ${DEST_SO}"
 echo "FlashAttention source commit: $(git -C "${FA_DIR}" rev-parse HEAD)"
